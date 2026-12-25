@@ -55,6 +55,18 @@ public static class XrefScanner
         return Disassembler.Disassemble((byte*)codeStart, lengthLimit, (ulong)codeStart, Disassembler.Options.IgnoreErrors);
     }
 
+    internal static unsafe Decoder X86DecoderForAddress(IntPtr codeStart, int lengthLimit = 1000)
+    {
+        if (codeStart == IntPtr.Zero) throw new NullReferenceException(nameof(codeStart));
+
+        var stream = new UnmanagedMemoryStream((byte*)codeStart, lengthLimit, lengthLimit, FileAccess.Read);
+        var codeReader = new StreamCodeReader(stream);
+        var decoder = Decoder.Create(IntPtr.Size * 8, codeReader);
+        decoder.IP = (ulong)codeStart;
+
+        return decoder;
+    }
+
     internal static IEnumerable<XrefInstance> XrefScanImpl(IEnumerable<Arm64Instruction> decoder, bool skipClassCheck = false)
     {
         foreach (Arm64Instruction instruction in decoder)

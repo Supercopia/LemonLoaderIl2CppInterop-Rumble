@@ -148,6 +148,29 @@ namespace Il2CppInterop.Runtime.Injection
         internal delegate void d_ClassInit(Il2CppClass* klass);
         internal static d_ClassInit ClassInit;
 
+        private static readonly MemoryUtils.SignatureDefinition[] s_ClassInitSignatures =
+        {
+            new MemoryUtils.SignatureDefinition
+            {
+                pattern = "\xE8\x00\x00\x00\x00\x0F\xB7\x47\x28\x83",
+                mask = "x????xxxxx",
+                xref = true
+            },
+            new MemoryUtils.SignatureDefinition
+            {
+                pattern = "\xE8\x00\x00\x00\x00\x0F\xB7\x47\x48\x48",
+                mask = "x????xxxxx",
+                xref = true
+            },
+            new MemoryUtils.SignatureDefinition
+            {
+                // Unity 2022.3 x64 - call to Class::Init from il2cpp_class_has_references
+                pattern = "\xE8\x00\x00\x00\x00\xF6\x83\x36\x01\x00\x00\x01\x74\x00\x0F\xB6\x83\x35\x01\x00\x00",
+                mask = "x????xxxxxxxx?xxxxxxx",
+                xref = true
+            }
+        };
+
         private static d_ClassInit FindClassInit()
         {
             static nint GetClassInitSubstitute()
@@ -181,7 +204,20 @@ namespace Il2CppInterop.Runtime.Injection
                 Logger.Instance.LogTrace("GameAssembly.dll: 0x{Il2CppModuleAddress}", Il2CppModule.BaseAddress.ToInt64().ToString("X2"));
                 throw new NotSupportedException("Failed to use signature for Class::Init and a substitute cannot be found, please create an issue and report your unity version & game");
             }
-            nint pClassInit = GetClassInitSubstitute();
+            nint pClassInit = 0;
+
+            if (RuntimeInformation.ProcessArchitecture is Architecture.X86 or Architecture.X64)
+            {
+                pClassInit = s_ClassInitSignatures
+                    .Select(s => MemoryUtils.FindSignatureInModule(Il2CppModule, s))
+                    .FirstOrDefault(p => p != 0);
+
+                if (pClassInit == 0)
+                    Logger.Instance.LogWarning("Class::Init signatures have been exhausted, using a substitute!");
+            }
+
+            if (pClassInit == 0)
+                pClassInit = GetClassInitSubstitute();
 
             Logger.Instance.LogTrace("Class::Init: 0x{PClassInitAddress}", pClassInit.ToString("X2"));
 

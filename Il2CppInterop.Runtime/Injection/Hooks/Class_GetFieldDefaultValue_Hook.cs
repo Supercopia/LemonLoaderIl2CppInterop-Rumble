@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Linq;
 using System.Runtime.InteropServices;
+using Iced.Intel;
 using Il2CppInterop.Common;
 using Il2CppInterop.Common.Extensions;
 using Il2CppInterop.Common.XrefScans;
@@ -32,6 +33,62 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
             }
             return Original(field, out type);
         }
+
+        private static readonly MemoryUtils.SignatureDefinition[] s_Signatures =
+        {
+            // Test Game - Unity 2021.3.4 (x64)
+            new MemoryUtils.SignatureDefinition
+            {
+                pattern = "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x10\x57\x48\x83\xEC\x20\x48\x8B\x79\x10\x48\x8B\xD9\x48\x8B\xF2\x48\x2B\x9F",
+                mask = "xxxxxxxxxxxxxx?xxxxxxxxxxxxx",
+                xref = false
+            },
+            // V Rising - Unity 2022.3.23 (x64)
+            new MemoryUtils.SignatureDefinition
+            {
+                pattern = "\x48\x89\x5C\x24\x08\x48\x89\x74\x24\x10\x57\x48\x83\xEC\x40\x48\x8B\x41\x10",
+                mask = "xxxxxxxxxxxxxxxxxxx",
+                xref = false
+            },
+            // GTFO - Unity 2019.4.21 (x64)
+            // DigitalCraft Dolce 3.1.2 - Unity 2022.3.55 (x64)
+            new MemoryUtils.SignatureDefinition
+            {
+                pattern = "\x48\x89\x5C\x24\x08\x57\x48\x83\xEC\x20\x48\x8B\x41\x10\x48\x8B\xD9\x48\x8B",
+                // mask the stack allocation length
+                mask = "xxxxxxxxx?xxxxxxxxx",
+                xref = false
+            },
+            // Idle Slayer - Unity 2021.3.17 (x64)
+            new MemoryUtils.SignatureDefinition
+            {
+                pattern = "\x40\x53\x48\x83\xEC\x20\x48\x8B\xDA\xE8\x00\x00\x00\x00\x4C\x8B\xC8\x48\x85\xC0",
+                mask = "xxxxxxxxxx????xxxxxx",
+                xref = false
+            },
+            // Evony - Unity 2018.4.0 (x86)
+            new MemoryUtils.SignatureDefinition
+            {
+                pattern = "\x55\x8B\xEC\x56\xFF\x75\x08\xE8\x00\x00\x00\x00\x8B\xF0\x83\xC4\x04\x85\xF6",
+                mask = "xxxxxxxx????xxxxxxx",
+                xref = false
+            },
+            // Idle Slayer - Unity 2021.3.23 (x64)
+            new MemoryUtils.SignatureDefinition
+            {
+                pattern = "\x40\x53\x48\x83\xEC\x20\x48\x8B\xDA\xE8\xCC\xCC\xCC\xCC\x4C",
+                mask = "xxxxxxxxxx????x",
+                xref = false
+            },
+            // Deep Dish Dungeon Demo - Unity 6000.3.20 (x64)
+            new MemoryUtils.SignatureDefinition
+            {
+                pattern = "\x48\x89\x5C\x24\x08\x57\x48\x81\xEC\x00\x00\x00\x00\x48\x8B\x41\x10\x48\x8B\xD9\x48\x8B\xFA\x48\x2B\x98",
+                // mask the stack allocation length
+                mask = "xxxxxxxxx????xxxxxxxxxxxxx",
+                xref = false
+            }
+        };
 
         private static nint FindClassGetFieldDefaultValueXref(bool forceICallMethod = false)
         {
@@ -75,6 +132,16 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
                 if (getStaticFieldValueTargets.Count > 4)
                     return getStaticFieldValueTargets[^2];
 
+                // On Unity 6000.3+ Field::GetDefaultFieldValue is inlined into Field::StaticGetValue, so the code before the first
+                // 'retn' is only the literal field path: Class::GetDefaultFieldValue followed by BlobReader::GetConstantValueFromBlob.
+                // Treating the last target as Field::StaticGetValueInternal would hook the middle of the blob reader instead.
+                var unityVersion = Il2CppInteropRuntime.Instance.UnityVersion;
+                if (getStaticFieldValueTargets.Count == 2 && (unityVersion.Major > 6000 || (unityVersion.Major == 6000 && unityVersion.Minor >= 3)))
+                {
+                    Logger.Instance.LogTrace("Field::GetDefaultFieldValue is inlined into Field::StaticGetValue");
+                    return getStaticFieldValueTargets[0];
+                }
+
                 var getStaticFieldValueInternal = getStaticFieldValueTargets[^1];
                 Logger.Instance.LogTrace("Field::StaticGetValueInternal: 0x{GetStaticFieldValueInternalAddress}", getStaticFieldValueInternal.ToInt64().ToString("X2"));
 
@@ -82,14 +149,86 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
 
                 if (getStaticFieldValueInternalTargets.Length == 0) return FindClassGetFieldDefaultValueXref(true);
 
+                // Clang lays the literal-field branch out as Class::GetDefaultFieldValue(field, &type) followed by
+                // BlobReader::GetConstantValueFromBlob, so the position-based choice below picks the wrong call.
+                // The call that receives the address of a stack slot (the 'type' out parameter) is the one we want.
+                if (!OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture is Architecture.X86 or Architecture.X64)
+                {
+                    var callWithOutArgument = FindCallWithStackAddressInSecondArgument(getStaticFieldValueInternal);
+                    if (callWithOutArgument != 0)
+                        return callWithOutArgument;
+                }
+
                 classGetDefaultFieldValue = getStaticFieldValueInternalTargets.Length == 3 ? getStaticFieldValueInternalTargets.Last() : getStaticFieldValueInternalTargets.First();
             }
             return classGetDefaultFieldValue;
         }
 
+        /// <summary>
+        /// The target of the only direct call in <paramref name="function"/> (up to its first return) whose second
+        /// System V argument (rsi) was just set to the address of a stack slot (lea or mov from rsp/rbp); 0 if there is none or more than one.
+        /// </summary>
+        private static nint FindCallWithStackAddressInSecondArgument(nint function)
+        {
+            var decoder = XrefScanner.X86DecoderForAddress(function);
+            nint found = 0;
+            var secondArgumentIsStackAddress = false;
+            while (true)
+            {
+                decoder.Decode(out var instruction);
+                if (decoder.LastError == DecoderError.NoMoreBytes || instruction.Mnemonic == Mnemonic.Int3 ||
+                    instruction.FlowControl == FlowControl.Return)
+                    break;
+
+                if (instruction.FlowControl == FlowControl.Call)
+                {
+                    if (secondArgumentIsStackAddress && instruction.Op0Kind is OpKind.NearBranch32 or OpKind.NearBranch64)
+                    {
+                        if (found != 0)
+                            return 0;
+                        found = (nint)instruction.NearBranchTarget;
+                    }
+                    secondArgumentIsStackAddress = false;
+                }
+                else if (instruction.Mnemonic == Mnemonic.Lea && instruction.Op0Register == Register.RSI)
+                {
+                    secondArgumentIsStackAddress = instruction.MemoryBase is Register.RSP or Register.RBP;
+                }
+                else if (instruction.Mnemonic == Mnemonic.Mov && instruction.Op0Register == Register.RSI &&
+                         instruction.Op1Kind == OpKind.Register && instruction.Op1Register is Register.RSP or Register.RBP)
+                {
+                    // Some clang builds (seen on Linux, Unity 6000.0) pass the address of the slot at [rsp] as "mov rsi, rsp".
+                    secondArgumentIsStackAddress = true;
+                }
+                else if (instruction.FlowControl != FlowControl.Next ||
+                         (instruction.Op0Kind == OpKind.Register && instruction.Op0Register.GetFullRegister() == Register.RSI))
+                {
+                    secondArgumentIsStackAddress = false;
+                }
+            }
+            return found;
+        }
+
         public override IntPtr FindTargetMethod()
         {
-            var classGetDefaultFieldValue = FindClassGetFieldDefaultValueXref();
+            // NOTE: In some cases this pointer will be MetadataCache::GetFieldDefaultValueForField due to Field::GetDefaultFieldValue being
+            // inlined but we'll treat it the same even though it doesn't receive the type parameter the RDX register
+            // doesn't get cleared so we still get the same parameters
+            nint classGetDefaultFieldValue = 0;
+
+            if (RuntimeInformation.ProcessArchitecture is Architecture.X86 or Architecture.X64)
+            {
+                classGetDefaultFieldValue = s_Signatures
+                    .Select(s => MemoryUtils.FindSignatureInModule(InjectorHelpers.Il2CppModule, s))
+                    .FirstOrDefault(p => p != 0);
+
+                if (classGetDefaultFieldValue == 0)
+                    Logger.Instance.LogTrace("Couldn't fetch Class::GetDefaultFieldValue with signatures, using method traversal");
+            }
+
+            if (classGetDefaultFieldValue == 0)
+                classGetDefaultFieldValue = FindClassGetFieldDefaultValueXref();
+
             return classGetDefaultFieldValue;
         }
     }
