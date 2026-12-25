@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using Il2CppInterop.Common;
@@ -63,6 +64,9 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
             }
             else
             {
+                if (XrefScanner.CodeArchitecture == Architecture.Arm64)
+                    return FindArm64GetTypeInfoFromTypeDefinitionIndex();
+
                 var imageGetClassAPI = InjectorHelpers.GetIl2CppExport(nameof(IL2CPP.il2cpp_image_get_class));
                 Logger.Instance.LogTrace("il2cpp_image_get_class: 0x{ImageGetClassApiAddress}", imageGetClassAPI.ToInt64().ToString("X2"));
 
@@ -141,6 +145,46 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
             }
 
             return getTypeInfoFromTypeDefinitionIndex;
+        }
+
+        // MetadataCache::GetTypeInfoFromTypeDefinitionIndex starts by comparing its index with -1.
+        // Inlining changes how far it is from il2cpp_image_get_class, so the functions that export reaches are searched, nearest first.
+        private static IntPtr FindArm64GetTypeInfoFromTypeDefinitionIndex()
+        {
+            var export = InjectorHelpers.GetIl2CppExport(nameof(IL2CPP.il2cpp_image_get_class));
+            Logger.Instance.LogTrace("il2cpp_image_get_class: 0x{Address}", export.ToInt64().ToString("X2"));
+
+            var seen = new HashSet<IntPtr> { export };
+            var level = Successors(export, seen);
+            for (var step = 1; step <= 4 && level.Count > 0; step++)
+            {
+                var matches = level.Where(Arm64Code.StartsWithIndexCheck).ToList();
+                if (matches.Count == 1)
+                    return matches[0];
+                if (matches.Count > 1)
+                {
+                    Logger.Instance.LogWarning("{Count} functions {Step} steps from il2cpp_image_get_class compare their index with -1: {Functions}",
+                        matches.Count, step, string.Join(", ", matches.Select(m => "0x" + m.ToInt64().ToString("X2"))));
+                    return IntPtr.Zero;
+                }
+                level = level.SelectMany(function => Successors(function, seen)).ToList();
+            }
+
+            Logger.Instance.LogWarning("No function within four steps of il2cpp_image_get_class compares its index with -1");
+            return IntPtr.Zero;
+        }
+
+        private static List<IntPtr> Successors(IntPtr function, HashSet<IntPtr> seen)
+        {
+            var (tailJumps, calls) = Arm64Code.Branches(function);
+            var result = new List<IntPtr>();
+            foreach (var target in tailJumps.Concat(calls))
+            {
+                var resolved = Arm64Code.FollowThunks(target);
+                if (seen.Add(resolved))
+                    result.Add(resolved);
+            }
+            return result;
         }
 
         public override IntPtr FindTargetMethod()

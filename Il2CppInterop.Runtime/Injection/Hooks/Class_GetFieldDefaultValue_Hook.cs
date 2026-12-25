@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using Iced.Intel;
@@ -92,6 +93,9 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
 
         private static nint FindClassGetFieldDefaultValueXref(bool forceICallMethod = false)
         {
+            if (!forceICallMethod && XrefScanner.CodeArchitecture == Architecture.Arm64)
+                return FindArm64ClassGetDefaultFieldValue();
+
             nint classGetDefaultFieldValue = 0;
             if (forceICallMethod)
             {
@@ -162,6 +166,44 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
                 classGetDefaultFieldValue = getStaticFieldValueInternalTargets.Length == 3 ? getStaticFieldValueInternalTargets.Last() : getStaticFieldValueInternalTargets.First();
             }
             return classGetDefaultFieldValue;
+        }
+
+        // Class::GetDefaultFieldValue is the call that gets a stack address as its second argument.
+        // Inlining moves that call between functions from build to build, so every function il2cpp_field_static_get_value reaches through tail jumps is searched.
+        private static nint FindArm64ClassGetDefaultFieldValue()
+        {
+            var export = InjectorHelpers.GetIl2CppExport(nameof(IL2CPP.il2cpp_field_static_get_value));
+            Logger.Instance.LogTrace("il2cpp_field_static_get_value: 0x{Address}", export.ToInt64().ToString("X2"));
+
+            var searched = new HashSet<nint> { export };
+            var level = new List<nint> { export };
+            var matches = new HashSet<nint>();
+            for (var depth = 0; depth <= 4 && level.Count > 0; depth++)
+            {
+                var next = new List<nint>();
+                foreach (var function in level)
+                {
+                    foreach (var call in Arm64Code.CallsWithStackAddressIn(function, 1))
+                    {
+                        Logger.Instance.LogTrace("0x{Function} passes a stack address to 0x{Call}", ((long)function).ToString("X2"), ((long)call).ToString("X2"));
+                        matches.Add(call);
+                    }
+
+                    foreach (var tailJump in Arm64Code.Branches(function).TailJumps)
+                        if (searched.Add(tailJump))
+                            next.Add(tailJump);
+                }
+                level = next;
+            }
+
+            if (matches.Count != 1)
+            {
+                Logger.Instance.LogWarning("Expected one call passing a stack address as its second argument from il2cpp_field_static_get_value, found {Count}: {Calls}",
+                    matches.Count, string.Join(", ", matches.Select(m => "0x" + ((long)m).ToString("X2"))));
+                return 0;
+            }
+
+            return Arm64Code.FollowThunks(matches.Single());
         }
 
         /// <summary>
