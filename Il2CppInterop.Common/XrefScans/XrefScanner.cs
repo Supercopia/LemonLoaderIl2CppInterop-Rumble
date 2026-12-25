@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Il2CppInterop.Common.Attributes;
 using Microsoft.Extensions.Logging;
 using Disarm;
@@ -8,6 +9,9 @@ namespace Il2CppInterop.Common.XrefScans;
 
 public static class XrefScanner
 {
+    // The architecture of the code being scanned: the process's own, unless a tool reading another platform's binary sets it.
+    public static Architecture CodeArchitecture { get; set; } = RuntimeInformation.ProcessArchitecture;
+
     public static unsafe IEnumerable<XrefInstance> XrefScan(MethodBase methodBase)
     {
         var fieldValue = Il2CppInteropUtils.GetIl2CppMethodInfoPointerFieldForGeneratedMethod(methodBase)

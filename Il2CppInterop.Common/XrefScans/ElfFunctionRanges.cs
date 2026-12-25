@@ -21,6 +21,18 @@ public static unsafe class ElfFunctionRanges
     private static readonly HashSet<ulong> s_UnreadableBases = new();
     private static readonly object s_Lock = new();
 
+    // Adds an image the dynamic linker didn't load, such as a binary read from a file.
+    // Its segments must sit at their link addresses relative to baseAddress.
+    public static void RegisterImage(IntPtr baseAddress)
+    {
+        lock (s_Lock)
+        {
+            var image = ReadImage((ulong)baseAddress);
+            if (image != null)
+                s_Images.Add(image);
+        }
+    }
+
     public static bool TryGetFunction(IntPtr address, out IntPtr start, out IntPtr end)
     {
         start = end = IntPtr.Zero;

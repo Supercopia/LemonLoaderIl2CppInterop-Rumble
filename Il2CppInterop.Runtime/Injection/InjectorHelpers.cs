@@ -206,7 +206,7 @@ namespace Il2CppInterop.Runtime.Injection
             }
             nint pClassInit = 0;
 
-            if (RuntimeInformation.ProcessArchitecture is Architecture.X86 or Architecture.X64)
+            if (XrefScanner.CodeArchitecture is Architecture.X86 or Architecture.X64)
             {
                 pClassInit = s_ClassInitSignatures
                     .Select(s => MemoryUtils.FindSignatureInModule(Il2CppModule, s))

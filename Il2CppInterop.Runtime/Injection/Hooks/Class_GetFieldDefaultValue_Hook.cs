@@ -152,7 +152,7 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
                 // Clang lays the literal-field branch out as Class::GetDefaultFieldValue(field, &type) followed by
                 // BlobReader::GetConstantValueFromBlob, so the position-based choice below picks the wrong call.
                 // The call that receives the address of a stack slot (the 'type' out parameter) is the one we want.
-                if (!OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture is Architecture.X86 or Architecture.X64)
+                if (!OperatingSystem.IsWindows() && XrefScanner.CodeArchitecture is Architecture.X86 or Architecture.X64)
                 {
                     var callWithOutArgument = FindCallWithStackAddressInSecondArgument(getStaticFieldValueInternal);
                     if (callWithOutArgument != 0)
@@ -216,7 +216,7 @@ namespace Il2CppInterop.Runtime.Injection.Hooks
             // doesn't get cleared so we still get the same parameters
             nint classGetDefaultFieldValue = 0;
 
-            if (RuntimeInformation.ProcessArchitecture is Architecture.X86 or Architecture.X64)
+            if (XrefScanner.CodeArchitecture is Architecture.X86 or Architecture.X64)
             {
                 classGetDefaultFieldValue = s_Signatures
                     .Select(s => MemoryUtils.FindSignatureInModule(InjectorHelpers.Il2CppModule, s))
